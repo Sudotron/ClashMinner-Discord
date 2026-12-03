@@ -6,7 +6,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from coc_api import get_clan
+from coc_api import get_clan, get_player
 from core.builders import _build_cap_page
 from core.helpers import normalize_tag, resolve_tag
 from core.autocomplete import linked_tag_choices
@@ -61,14 +61,19 @@ class CapitalCog(commands.Cog):
         for i in range(0, len(tags), 10):  # batches of 10 to stay polite to the API
             batch = tags[i:i + 10]
             for tg, r in zip(batch, await asyncio.gather(
-                    *[_fetch_member_capital_stats(x, self.bot.coc) for x in batch])):
-                results[tg] = r
+                    *[_fetch_member_capital_stats(x, self.bot.coc) for x in batch], return_exceptions=True)):
+                if isinstance(r, dict) and not r.get("error"):
+                    results[tg] = r
         stats = [{"name": m.get("name", "Unknown"), "tag": m.get("tag", ""),
                   "donated": results.get(m.get("tag", ""), {}).get("donated", 0),
                   "raided": results.get(m.get("tag", ""), {}).get("raided", 0),
-                  "all_time": results.get(m.get("tag", ""), {}).get("all_time", False)} for m in members]
+                  "all_time": results.get(m.get("tag", ""), {}).get("all_time", False)} for m in members
+                 if m.get("tag") in results]
+        if not stats:
+            await send_page(interaction, Page("❌ Capital Gold data is unavailable for this clan's members."))
+            return
         stats.sort(key=lambda x: x["donated"], reverse=True)
-        label = "All-Time"
+        label = f"All-Time · {len(stats)}/{len(members)} profiles loaded"
         norm = clan_tag.replace("#", "")
         self.cache.set(f"cap:{norm}", {"stats": stats, "clan_name": clan_name, "data_label": label,
                                        "total": len(members), "clan_tag": clan_tag})

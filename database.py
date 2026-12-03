@@ -11,11 +11,15 @@ Tables
                   notification toggles, loot toggle, and tracker state (JSON)
 """
 import json
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 
 import aiosqlite
 
 from config import DB_PATH
+
+# A diagnostic task can use a fresh database without redirecting other bot tasks.
+diagnostic_db = ContextVar("diagnostic_db", default=None)
 
 DEFAULT_STATE = {"members": {}, "last_war_opponent": "", "last_war_attacks": []}
 
@@ -170,7 +174,7 @@ async def _migrate(db):
 
 
 async def init_db():
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute("""
             CREATE TABLE IF NOT EXISTS user_tags (
                 discord_id  INTEGER NOT NULL,
@@ -209,7 +213,7 @@ async def link_account(discord_id: int, tag: str, entity_type: str = "player", *
     A fresh `verified=True` takes the badge away from any other user's link to the
     same tag: the newest proof of ownership wins.
     """
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(
                 "SELECT is_primary, is_verified FROM user_tags WHERE discord_id=? AND tag=?",
                 (discord_id, tag)) as cur:
@@ -255,7 +259,7 @@ async def link_account(discord_id: int, tag: str, entity_type: str = "player", *
 
 
 async def get_linked_account(discord_id: int, entity_type: str = "player"):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(
             "SELECT tag FROM user_tags WHERE discord_id=? AND entity_type=? "
             "ORDER BY is_primary DESC, rowid DESC LIMIT 1",
@@ -276,7 +280,7 @@ async def get_linked_accounts(discord_id: int, entity_type: str | None = None) -
         q += " AND entity_type=?"
         params.append(entity_type)
     q += " ORDER BY entity_type, is_primary DESC, rowid"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(q, params) as cur:
             return [{"tag": r[0], "entity_type": r[1], "is_primary": bool(r[2]),
                      "is_verified": bool(r[3]), "label": r[4]} for r in await cur.fetchall()]
@@ -284,7 +288,7 @@ async def get_linked_accounts(discord_id: int, entity_type: str | None = None) -
 
 async def set_primary(discord_id: int, tag: str) -> bool:
     """Make `tag` the primary of its type. False if the user hasn't linked it."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT entity_type FROM user_tags WHERE discord_id=? AND tag=?",
                               (discord_id, tag)) as cur:
             row = await cur.fetchone()
@@ -299,7 +303,7 @@ async def set_primary(discord_id: int, tag: str) -> bool:
 
 async def unlink_account(discord_id: int, tag: str) -> bool:
     """Remove a link. If it was the primary, the oldest remaining account of that type is promoted."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(
                 "SELECT entity_type, is_primary FROM user_tags WHERE discord_id=? AND tag=?",
                 (discord_id, tag)) as cur:
@@ -318,7 +322,7 @@ async def unlink_account(discord_id: int, tag: str) -> bool:
 
 async def set_label(discord_id: int, tag: str, label: str):
     """Cache a display name (player/clan name) used by autocomplete."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute("UPDATE user_tags SET label=? WHERE discord_id=? AND tag=?", (label, discord_id, tag))
         await db.commit()
 
@@ -337,7 +341,7 @@ _COLS = "guild_id, channel_id, tracked_tag, notif_join_leave, notif_war, loot_en
 
 
 async def get_guild_config(guild_id: int) -> dict:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(f"SELECT {_COLS} FROM guild_config WHERE guild_id=?", (guild_id,)) as cur:
             row = await cur.fetchone()
     if row:
@@ -348,13 +352,13 @@ async def get_guild_config(guild_id: int) -> dict:
 
 
 async def all_guild_configs() -> list:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(f"SELECT {_COLS} FROM guild_config") as cur:
             return [_row_to_cfg(r) for r in await cur.fetchall()]
 
 
 async def save_guild_config(cfg: dict):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute(f"""
             INSERT INTO guild_config ({_COLS}) VALUES (?,?,?,?,?,?,?,?)
             ON CONFLICT(guild_id) DO UPDATE SET
@@ -393,7 +397,7 @@ def _rem_row(r) -> dict:
 
 async def upsert_reminder_config(guild_id: int, clan_tag: str, channel_id: int) -> dict:
     """Create the config (all alerts on) or move an existing one to a new channel (toggles kept)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT 1 FROM reminder_configs WHERE guild_id=? AND clan_tag=?",
                               (guild_id, clan_tag)) as cur:
             exists = await cur.fetchone()
@@ -418,14 +422,14 @@ async def get_reminder_configs(guild_id: int | None = None, clan_tag: str | None
     if clan_tag is not None:
         q += " AND clan_tag=?"; params.append(clan_tag)
     q += " ORDER BY guild_id, clan_tag"
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(q, params) as cur:
             return [_rem_row(r) for r in await cur.fetchall()]
 
 
 async def set_reminder_toggle(guild_id: int, clan_tag: str, kind: str, enabled: bool) -> bool:
     col = _REMINDER_KINDS[kind]
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         cur = await db.execute(f"UPDATE reminder_configs SET {col}=? WHERE guild_id=? AND clan_tag=?",
                                (int(enabled), guild_id, clan_tag))
         await db.commit()
@@ -433,7 +437,7 @@ async def set_reminder_toggle(guild_id: int, clan_tag: str, kind: str, enabled: 
 
 
 async def delete_reminder_config(guild_id: int, clan_tag: str) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         cur = await db.execute("DELETE FROM reminder_configs WHERE guild_id=? AND clan_tag=?", (guild_id, clan_tag))
         await db.commit()
         return cur.rowcount > 0
@@ -441,7 +445,7 @@ async def delete_reminder_config(guild_id: int, clan_tag: str) -> bool:
 
 async def claim_reminder(key: str) -> bool:
     """Atomically record that `key` was sent. True only for the first caller, so a reminder never repeats."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         cur = await db.execute("INSERT OR IGNORE INTO sent_reminders (reminder_key, sent_at) VALUES (?,?)",
                                (key, _iso()))
         await db.commit()
@@ -450,14 +454,14 @@ async def claim_reminder(key: str) -> bool:
 
 async def release_reminder(key: str):
     """Forget a claim (used when posting failed so the next loop can retry)."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute("DELETE FROM sent_reminders WHERE reminder_key=?", (key,))
         await db.commit()
 
 
 async def prune_reminders(days: int = 14) -> int:
     cutoff = _iso(datetime.now(timezone.utc) - timedelta(days=days))
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         cur = await db.execute("DELETE FROM sent_reminders WHERE sent_at < ?", (cutoff,))
         await db.execute("DELETE FROM games_baselines WHERE (clan_tag, event_id) IN "
                          "(SELECT clan_tag, event_id FROM games_events WHERE captured_at < ?)", (cutoff,))
@@ -467,7 +471,7 @@ async def prune_reminders(days: int = 14) -> int:
 
 
 async def get_games_event(clan_tag: str, event_id: str) -> dict | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT baseline_ok, captured_at FROM games_events WHERE clan_tag=? AND event_id=?",
                               (clan_tag, event_id)) as cur:
             row = await cur.fetchone()
@@ -475,7 +479,7 @@ async def get_games_event(clan_tag: str, event_id: str) -> dict | None:
 
 
 async def save_games_baselines(clan_tag: str, event_id: str, points: dict, ok: bool):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute("INSERT OR REPLACE INTO games_events (clan_tag, event_id, baseline_ok, captured_at) "
                          "VALUES (?,?,?,?)", (clan_tag, event_id, int(ok), _iso()))
         await db.executemany(
@@ -485,7 +489,7 @@ async def save_games_baselines(clan_tag: str, event_id: str, points: dict, ok: b
 
 
 async def get_games_baselines(clan_tag: str, event_id: str) -> dict:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT player_tag, points FROM games_baselines WHERE clan_tag=? AND event_id=?",
                               (clan_tag, event_id)) as cur:
             return {r[0]: r[1] for r in await cur.fetchall()}
@@ -496,7 +500,7 @@ async def linked_discord_ids(tags: list) -> dict:
     if not tags:
         return {}
     out: dict = {}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         marks = ",".join("?" * len(tags))
         async with db.execute(
                 f"SELECT tag, discord_id FROM user_tags WHERE entity_type='player' AND tag IN ({marks}) "
@@ -518,7 +522,7 @@ async def save_snapshots(rows: list):
         return
     marks = ",".join("?" * len(SNAPSHOT_COLS))
     updates = ",".join(f"{c}=excluded.{c}" for c in SNAPSHOT_COLS[1:])
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.executemany(
             f"INSERT INTO player_snapshots ({','.join(SNAPSHOT_COLS)}) VALUES ({marks}) "
             f"ON CONFLICT(player_tag) DO UPDATE SET {updates}",
@@ -529,7 +533,7 @@ async def save_snapshots(rows: list):
 async def get_snapshots(tags: list) -> dict:
     if not tags:
         return {}
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         db.row_factory = aiosqlite.Row
         marks = ",".join("?" * len(tags))
         async with db.execute(f"SELECT * FROM player_snapshots WHERE player_tag IN ({marks})", list(tags)) as cur:
@@ -538,7 +542,7 @@ async def get_snapshots(tags: list) -> dict:
 
 async def watched_clan_tags() -> list:
     """Clans the hourly activity poll covers: every server's tracked clan plus every reminder clan."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT tracked_tag FROM guild_config WHERE tracked_tag IS NOT NULL AND tracked_tag<>'' "
                               "UNION SELECT clan_tag FROM reminder_configs") as cur:
             return sorted({r[0] for r in await cur.fetchall()})
@@ -550,7 +554,7 @@ MAX_BASES_PER_GUILD = 300
 
 async def add_base(guild_id: int, submitted_by: int, th_level: int, category: str,
                    layout_url: str, notes: str | None = None) -> int:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT COUNT(*) FROM saved_bases WHERE guild_id=?", (guild_id,)) as cur:
             if (await cur.fetchone())[0] >= MAX_BASES_PER_GUILD:
                 raise ConfigError(f"This server's base library is full ({MAX_BASES_PER_GUILD} layouts).")
@@ -582,7 +586,7 @@ async def list_bases(guild_id: int, th_level: int | None = None, category: str |
         where += " AND th_level=?"; params.append(th_level)
     if category:
         where += " AND category=?"; params.append(category)
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(f"SELECT COUNT(*) FROM saved_bases WHERE {where}", params) as cur:
             total = (await cur.fetchone())[0]
         async with db.execute(
@@ -592,7 +596,7 @@ async def list_bases(guild_id: int, th_level: int | None = None, category: str |
 
 
 async def get_base(guild_id: int, base_id: int) -> dict | None:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute(f"SELECT {_BASE_COLS} FROM saved_bases WHERE guild_id=? AND base_id=?",
                               (guild_id, base_id)) as cur:
             row = await cur.fetchone()
@@ -600,7 +604,7 @@ async def get_base(guild_id: int, base_id: int) -> dict | None:
 
 
 async def delete_base(guild_id: int, base_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         cur = await db.execute("DELETE FROM saved_bases WHERE guild_id=? AND base_id=?", (guild_id, base_id))
         if cur.rowcount:
             await db.execute("DELETE FROM base_votes WHERE base_id=?", (base_id,))
@@ -610,7 +614,7 @@ async def delete_base(guild_id: int, base_id: int) -> bool:
 
 async def toggle_base_vote(guild_id: int, base_id: int, user_id: int) -> tuple | None:
     """Upvote, or take the upvote back. Returns (new_count, voted_now) or None if the base doesn't exist."""
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT 1 FROM saved_bases WHERE guild_id=? AND base_id=?", (guild_id, base_id)) as cur:
             if not await cur.fetchone():
                 return None
@@ -629,14 +633,14 @@ async def toggle_base_vote(guild_id: int, base_id: int, user_id: int) -> tuple |
 
 
 async def get_auto_decode(guild_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         async with db.execute("SELECT auto_decode FROM guild_flags WHERE guild_id=?", (guild_id,)) as cur:
             row = await cur.fetchone()
     return bool(row[0]) if row else False
 
 
 async def set_auto_decode(guild_id: int, enabled: bool):
-    async with aiosqlite.connect(DB_PATH) as db:
+    async with aiosqlite.connect(diagnostic_db.get() or DB_PATH) as db:
         await db.execute("INSERT INTO guild_flags (guild_id, auto_decode) VALUES (?,?) "
                          "ON CONFLICT(guild_id) DO UPDATE SET auto_decode=excluded.auto_decode",
                          (guild_id, int(enabled)))

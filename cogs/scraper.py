@@ -10,6 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands, tasks
 
+from database import diagnostic_db
 import config
 from core.perms import is_owner
 
@@ -96,7 +97,7 @@ async def refresh() -> tuple[dict, list]:
         raise RuntimeError(f"Scraped only {len(new)} units vs {len(old)} before — refusing to overwrite "
                            "(page layout probably changed).")
     changes = compute_diff(old, new)
-    if changes or not old:
+    if (changes or not old) and diagnostic_db.get() is None:
         _save(new)
     return new, changes
 

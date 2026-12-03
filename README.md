@@ -18,6 +18,9 @@ Discord slash commands, embeds and buttons. (The Player Tracking bot is a separa
 | `/clansorted [tag] [sort]` | Roster sorted by trophies / TH / donations / role / XP | everyone |
 | `/clanwar [tag]` | Current war or last 2 wars; analytics (missed, 3-stars, attacks) | everyone |
 | `/cwl [tag]` | CWL rounds, roster, missed hits, season leaderboard | everyone |
+| `/cwlaudit [tag] [round]` | CWL lineup strength chart, rankings and matchup picks | everyone |
+| `/ping` | Bot status and Discord, CoC and ClashKing latency | everyone |
+| `/cmd_check` | Run background command diagnostics | Manage Server |
 | `/cap_stats [tag]` | All-time Capital Gold contribution leaderboard | everyone |
 | `/progress [tag]` | Picture card: % of Town Hall max for heroes, equipment, troops, spells, siege, pets | everyone |
 | `/poster [tag]` | Shareable profile card (Town Hall render, trophies, war stars, heroes) | everyone |
@@ -120,3 +123,37 @@ tests/            offline smoke tests (python tests/test_smoke.py)
   newer than the installed coc.py are reported as unreadable instead of guessed.
 - **Message reader** (`/autodecode`): off unless the owner sets `ENABLE_MESSAGE_CONTENT=1`, enables the *Message Content
   Intent* in the Discord Developer Portal, and an admin turns it on per server.
+
+
+## CWL audit and diagnostics
+
+`/cwlaudit tag:#2G8R22QCJ round:1` reads the official playing lineups and scores
+each player with up to six past CWL seasons and 15 recent regular wars.
+The default round is the latest with published war tags. The **War Prediction**
+button compares a matchup. **Player Strength** shows the PSI for any clan’s round lineup. Incomplete lineup scores
+appear as provisional and receive no matchup pick.
+
+The audit uses the bot's existing `COC_EMAIL` and `COC_PASSWORD` configuration.
+CWL audit records and charts are built in memory. Completed groups are
+rejected and there are no CWL audit tables, logs or cleanup jobs in SQLite.
+
+`/ping` checks bot status and provider latency. `/cmd_check` exercises each command's main callback
+with player `#8P9YGGJYQ` and clan `#2G8R22QCJ` in the background. Setup,
+linking and deletion checks use a temporary database that is removed after
+the run. Replies are captured without posting to channels and the scrape
+check leaves the existing Town Hall data file intact. Seasonal
+commands can report unavailable when their sample data is unavailable.
+The report checks the handlers and their replies. Discord command routing,
+permissions and every optional parameter are outside the scope of the
+background check.
+
+On startup, the bot posts one @everyone announcement per server with a configured
+notification channel. Set the channel with `/setchannel` and give the bot the
+channel’s Mention Everyone permission if the message should ping members.
+
+Offline checks from the project folder:
+
+```sh
+python tests/test_smoke.py
+python tests/test_cwl_health.py
+```

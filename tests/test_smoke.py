@@ -133,7 +133,7 @@ async def main():
     names = sorted(c.name for c in bot.tree.get_commands())
     expected = sorted(["help", "link", "adminlink", "profile", "player", "todo", "audit", "clan", "clansorted",
                        "clanwar", "cwl", "cap_stats", "loot", "accounts", "progress", "poster", "waropt", "reminders", "missing-hits",
-                       "activity", "leaderboard", "army", "autodecode", "bases", "basesave", "basedelete", "Read Clash link", "clantrack", "deltrack", "trackinfo", "setchannel", "scrap"])
+                       "activity", "leaderboard", "army", "autodecode", "bases", "basesave", "basedelete", "Read Clash link", "clantrack", "deltrack", "trackinfo", "setchannel", "scrap", "cwlaudit", "ping", "cmd_check"])
     assert names == expected, f"commands differ: {set(names) ^ set(expected)}"
     ok(f"all {len(names)} slash commands register")
 

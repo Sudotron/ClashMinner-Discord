@@ -13,11 +13,11 @@ import config
 from core import state
 from core.helpers import ApiError
 from core.nav import NavError
-from database import ConfigError, LinkError, init_db
+from database import ConfigError, LinkError, all_guild_configs, init_db
 
 USER_ERRORS = (NavError, ApiError, ConfigError, LinkError)   # raised on purpose with a user-safe message
 COGS = ["general", "player", "clan", "capital", "loot", "tracking", "maintenance", "scraper",
-        "cards", "reminders", "activity", "army"]
+        "cards", "reminders", "activity", "army", "cwlaudit", "health"]
 log = logging.getLogger("otto")
 
 
@@ -28,10 +28,10 @@ def _intents() -> discord.Intents:
 
 
 class OttoTree(app_commands.CommandTree):
-    """Global guard: freeze all commands (except /help) while the game API is in maintenance."""
+    """Global guard: freeze all commands (except /help, /ping and /cmd_check) while the game API is in maintenance."""
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if state.maintenance and not (interaction.command and interaction.command.name == "help"):
+        if state.maintenance and not (interaction.command and interaction.command.name in {"help", "ping", "cmd_check"}):
             await interaction.response.send_message(
                 "🛑 **Bot is Frozen — Game Under Maintenance**\n\n"
                 "⚔️ Clash of Clans servers are currently down.\n"
@@ -47,7 +47,9 @@ class OttoTree(app_commands.CommandTree):
             log.exception("Command error in /%s", getattr(interaction.command, "name", "?"), exc_info=error)
             msg = "❌ Something went wrong. Please try again in a moment."
         try:
-            if interaction.response.is_done():
+            if interaction.response.is_done() and getattr(interaction.command, "name", None) in {"cwlaudit", "ping", "cmd_check"}:
+                await interaction.edit_original_response(content=msg, embed=None, view=None, attachments=[])
+            elif interaction.response.is_done():
                 await interaction.followup.send(msg, ephemeral=True)
             else:
                 await interaction.response.send_message(msg, ephemeral=True)
@@ -61,6 +63,7 @@ class OttoBot(commands.Bot):
                          intents=_intents(),   # slash commands need no privileged intents
                          tree_cls=OttoTree,
                          activity=discord.Game("Clash of Clans"))
+        self._startup_announced = False
         self.coc = None  # coc.py client (official API); None if login failed / not configured
 
     async def setup_hook(self):
@@ -106,6 +109,21 @@ class OttoBot(commands.Bot):
 
     async def on_ready(self):
         log.info("Ready as %s (%d servers)", self.user, len(self.guilds))
+        if self._startup_announced:
+            return
+        self._startup_announced = True
+        for cfg in await all_guild_configs():
+            guild = self.get_guild(cfg["guild_id"])
+            channel_id = cfg["channel_id"]
+            if not guild or not channel_id:
+                continue
+            try:
+                channel = guild.get_channel(channel_id) or await guild.fetch_channel(channel_id)
+                await channel.send(
+                    "@everyone 🟢 Bot is active, Chief. You can use it now!",
+                    allowed_mentions=discord.AllowedMentions(everyone=True, users=False, roles=False))
+            except (discord.HTTPException, AttributeError):
+                log.warning("Could not announce startup in channel %s", channel_id)
 
 
 def setup_logging():
